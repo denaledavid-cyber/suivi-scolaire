@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="fr" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="google" content="notranslate">
+<title>Vue parent</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:30rem;margin:auto;padding:1rem}
+label{display:block;margin:1rem 0 .3rem}
+input,select,textarea,button{box-sizing:border-box;width:100%;padding:.8rem;font-size:1rem}
+button{margin-top:1rem;font-weight:bold}
+table{width:100%;border-collapse:collapse}td{padding:.6rem .2rem;border-bottom:1px solid #8886;vertical-align:top}td+td{text-align:right}small{display:block;opacity:.7}
+li button{width:auto;margin:0 0 0 .5rem;padding:.3rem .6rem;font-weight:normal}
+#msg{margin:1rem 0;font-weight:bold}
+</style>
+</head>
+<body>
+<h2>Suivi de l’élève</h2>
+<div id="msg" role="status"></div>
+<p><a href="index.html">← Menu</a></p>
+<div id="app" hidden>
+<label for="eleve">Élève</label>
+<select id="eleve"></select>
+<div id="fiche"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let url,key,token,classes=[];
+const say=t=>$('msg').textContent=t;
+url='https://rgltcgpexifbbinktnyt.supabase.co';key='sb_publishable_obB2hCS7OJ_gCnsjappdNQ_LPyCfuDW';token=sessionStorage.getItem('token');
+if(!token)location.replace('index.html');
+
+async function api(path,opt={}){
+  const r=await fetch(url+'/rest/v1/'+path,{...opt,headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation'}});
+  const d=await r.json().catch(()=>null);
+  if(r.status===401)throw new Error('Session expirée : rechargez la page et reconnectez-vous.');
+  if(!r.ok)throw new Error(d&&d.message||r.status);
+  return d;
+}
+const run=f=>async e=>{if(e)e.preventDefault();try{await f()}catch(err){say('❌ '+err.message)}};
+
+run(async()=>{
+  const el=await api('students?select=id,full_name,school_id,class_id,classes(name)&active=is.true&order=full_name');
+  $('eleve').replaceChildren(...el.map(x=>{const o=new Option(x.full_name+' ('+x.classes.name+')',x.id);o.dataset.s=x.school_id;o.dataset.c=x.class_id;return o}));
+  $('app').hidden=false;
+  say(el.length?'':'Aucun élève lié à ce compte.');
+  await fiche();
+})();
+
+const fr=n=>n===null||n===undefined?'—':String(n).replace('.',',');
+const el=(t,x)=>{const e=document.createElement(t);if(x!==undefined)e.textContent=x;return e};
+let tour=0;
+async function fiche(){
+  const n=++tour,o=$('eleve').selectedOptions[0];
+  $('fiche').replaceChildren();
+  if(!o)return;
+  const p=await api('periods?select=id,label&is_current=is.true&school_id=eq.'+o.dataset.s);
+  if(!p.length)throw new Error('Aucun semestre en cours.');
+  const q='student_id=eq.'+o.value;
+  const [mats,moy,notes,bil]=await Promise.all([
+    api('subjects?select=id,name&order=name&school_id=eq.'+o.dataset.s),
+    api('v_subject_avg?select=subject_id,moyenne&'+q+'&period_id=eq.'+p[0].id),
+    api('grades?select=score,evaluations(label,subject_id,period_id)&'+q),
+    api('v_summary?select=*&'+q+'&period_id=eq.'+p[0].id)]);
+  if(n!==tour)return;
+  const t=el('table');
+  for(const m of mats){
+    const av=moy.find(x=>x.subject_id===m.id);
+    if(!av)continue;
+    const tr=el('tr'),td=el('td',m.name);
+    td.append(el('small',notes.filter(g=>g.evaluations.subject_id===m.id&&g.evaluations.period_id===p[0].id)
+      .sort((a,b)=>a.evaluations.label.localeCompare(b.evaluations.label))
+      .map(g=>g.evaluations.label+' : '+fr(g.score)).join(' · ')));
+    tr.append(td,el('td',fr(av.moyenne)));
+    t.append(tr);
+  }
+  const s=bil[0]||{};
+  $('fiche').append(el('h3',p[0].label),t);
+  if(!moy.length)$('fiche').append(el('p','Aucune note pour le moment.'));
+  for(const [nom,v] of [['Moyenne générale',fr(s.moyenne_generale)],
+      ['Rang',s.rang?s.rang+' sur '+s.effectif_classe+' classé(s)':'—'],
+      ['Appréciation',s.appreciation||'—'],
+      ['Bilan littéraire',fr(s.bilan_litteraire)],
+      ['Bilan scientifique',fr(s.bilan_scientifique)]])
+    $('fiche').append(el('p',nom+' : '+v));
+  const [abs,sv]=await Promise.all([
+    api('attendance?select=kind,occurred_on&order=occurred_on.desc&'+q),
+    api('follow_ups?select=kind,occurred_on,subjects(name)&is_ok=is.false&order=occurred_on.desc&'+q)]);
+  if(n!==tour)return;
+  const noms={absence:'Absence',retard:'Retard',exercice:'Exercice non fait',lecon:'Leçon non sue',cahier:'Cahier pas à jour'};
+  $('fiche').append(el('h3','Absences et suivi'));
+  if(!abs.length&&!sv.length)$('fiche').append(el('p','Rien à signaler.'));
+  for(const x of [...abs,...sv].sort((a,b)=>b.occurred_on.localeCompare(a.occurred_on)))
+    $('fiche').append(el('p',x.occurred_on.split('-').reverse().join('/')+' : '+noms[x.kind]+(x.subjects?' ('+x.subjects.name+')':'')));
+  const hw=await api('homework?select=given_on,description,file_url,subjects(name)&order=given_on.desc&limit=20&class_id=eq.'+o.dataset.c);
+  if(n!==tour)return;
+  $('fiche').append(el('h3','Exercices donnés'));
+  if(!hw.length)$('fiche').append(el('p','Aucun pour le moment.'));
+  for(const x of hw){
+    const p=el('p',x.given_on.split('-').reverse().join('/')+' - '+x.subjects.name+' : '+x.description);
+    if(x.file_url&&x.file_url.startsWith('https://')){
+      const l=el('a','Ouvrir le PDF');l.href=x.file_url;l.target='_blank';l.rel='noopener';
+      p.append(' ',l);
+    }
+    $('fiche').append(p);
+  }
+}
+$('eleve').onchange=run(async()=>{say('');await fiche()});
+</script>
+</body>
+</html>

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="fr" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="google" content="notranslate">
+<title>Administration - Élèves</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:30rem;margin:auto;padding:1rem}
+label{display:block;margin:1rem 0 .3rem}
+input,select,textarea,button{box-sizing:border-box;width:100%;padding:.8rem;font-size:1rem}
+button{margin-top:1rem;font-weight:bold}
+li{margin:.6rem 0}
+li button{width:auto;margin:0 0 0 .5rem;padding:.3rem .6rem;font-weight:normal}
+#msg{margin:1rem 0;font-weight:bold}
+</style>
+</head>
+<body>
+<h2>Élèves</h2>
+<div id="msg" role="status"></div>
+<p><a href="index.html">← Menu</a></p>
+<div id="app" hidden>
+<label for="school">Collège</label>
+<select id="school"></select>
+<label for="classe">Classe</label>
+<select id="classe"></select>
+<label for="noms">Nouveaux élèves (un nom par ligne)</label>
+<textarea id="noms" rows="4"></textarea>
+<button id="add" type="button">Ajouter</button>
+<h3 id="total"></h3>
+<ol id="liste"></ol>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let url,key,token,classes=[];
+const say=t=>$('msg').textContent=t;
+url='https://rgltcgpexifbbinktnyt.supabase.co';key='sb_publishable_obB2hCS7OJ_gCnsjappdNQ_LPyCfuDW';token=sessionStorage.getItem('token');
+if(!token)location.replace('index.html');
+
+async function api(path,opt={}){
+  const r=await fetch(url+'/rest/v1/'+path,{...opt,headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation'}});
+  const d=await r.json().catch(()=>null);
+  if(r.status===401)throw new Error('Session expirée : rechargez la page et reconnectez-vous.');
+  if(!r.ok)throw new Error(d&&d.message||r.status);
+  return d;
+}
+const run=f=>async e=>{if(e)e.preventDefault();try{await f()}catch(err){say('❌ '+err.message)}};
+
+run(async()=>{
+  const schools=await api('schools?select=id,name&order=name');
+  classes=await api('classes?select=id,school_id,name&order=name');
+  $('school').replaceChildren(...schools.map(x=>new Option(x.name,x.id)));
+  $('app').hidden=false;
+  say('');
+  await choisirCollege();
+})();
+
+async function choisirCollege(){
+  $('classe').replaceChildren(...classes.filter(c=>c.school_id===$('school').value).map(c=>new Option(c.name,c.id)));
+  await lister();
+}
+
+async function lister(){
+  const id=$('classe').value;
+  $('liste').replaceChildren();
+  $('total').textContent='';
+  if(!id)return;
+  const d=await api('students?select=id,full_name&active=is.true&order=full_name&class_id=eq.'+id);
+  if(id!==$('classe').value)return;
+  $('total').textContent=d.length+' élève(s)';
+  $('liste').replaceChildren(...d.map(x=>{
+    const li=document.createElement('li'),b=document.createElement('button');
+    li.textContent=x.full_name;
+    b.textContent='Retirer';
+    let sur=false;
+    b.onclick=run(async()=>{
+      if(!sur){sur=true;b.textContent='Confirmer ?';return}
+      await api('students?id=eq.'+x.id,{method:'PATCH',body:JSON.stringify({active:false})});
+      say('Élève retiré de la liste.');
+      await lister();
+    });
+    li.append(b);
+    return li;
+  }));
+}
+
+$('school').onchange=run(async()=>{say('');await choisirCollege()});
+$('classe').onchange=run(async()=>{say('');await lister()});
+$('add').onclick=run(async()=>{
+  const noms=$('noms').value.split('\n').map(n=>n.trim()).filter(Boolean);
+  if(!noms.length||!$('classe').value)return say('Écrivez au moins un nom.');
+  $('add').disabled=true;
+  try{
+    await api('students',{method:'POST',body:JSON.stringify(noms.map(n=>({school_id:$('school').value,class_id:$('classe').value,full_name:n})))});
+    $('noms').value='';
+    say('✅ '+noms.length+' élève(s) ajouté(s).');
+    await lister();
+  }finally{$('add').disabled=false}
+});
+</script>
+</body>
+</html>

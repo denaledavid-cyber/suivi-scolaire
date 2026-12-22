@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="fr" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="google" content="notranslate">
+<title>Lier un parent</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:30rem;margin:auto;padding:1rem}
+label{display:block;margin:1rem 0 .3rem}
+input,select,textarea,button{box-sizing:border-box;width:100%;padding:.8rem;font-size:1rem}
+button{margin-top:1rem;font-weight:bold}
+li{margin:.6rem 0}
+li button{width:auto;margin:0 0 0 .5rem;padding:.3rem .6rem;font-weight:normal}
+#msg{margin:1rem 0;font-weight:bold}
+</style>
+</head>
+<body>
+<h2>Lier un parent</h2>
+<div id="msg" role="status"></div>
+<p><a href="index.html">← Menu</a></p>
+<div id="app" hidden>
+<label for="eleve">Enfant</label>
+<select id="eleve"></select>
+<label for="nom">Nom du parent</label>
+<input id="nom" value="Parent Test">
+<label for="pmail">E-mail du parent</label>
+<input id="pmail" type="email" value="parent.test@example.com">
+<label for="ppw">Mot de passe du parent</label>
+<input id="ppw" type="password">
+<button id="lier" type="button">Lier ce parent</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let url,key,token,classes=[];
+const say=t=>$('msg').textContent=t;
+url='https://rgltcgpexifbbinktnyt.supabase.co';key='sb_publishable_obB2hCS7OJ_gCnsjappdNQ_LPyCfuDW';token=sessionStorage.getItem('token');
+if(!token)location.replace('index.html');
+
+async function api(path,opt={}){
+  const r=await fetch(url+'/rest/v1/'+path,{...opt,headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation'}});
+  const d=await r.json().catch(()=>null);
+  if(r.status===401)throw new Error('Session expirée : rechargez la page et reconnectez-vous.');
+  if(!r.ok)throw new Error(d&&d.message||r.status);
+  return d;
+}
+const run=f=>async e=>{if(e)e.preventDefault();try{await f()}catch(err){say('❌ '+err.message)}};
+
+run(async()=>{
+  const el=await api('students?select=id,full_name,school_id,classes(name)&active=is.true&order=full_name');
+  $('eleve').replaceChildren(...el.map(x=>{const o=new Option(x.full_name+' ('+x.classes.name+')',x.id);o.dataset.s=x.school_id;return o}));
+  $('app').hidden=false;
+  say('');
+})();
+
+$('lier').onclick=run(async()=>{
+  const o=$('eleve').selectedOptions[0],mail=$('pmail').value.trim(),nom=$('nom').value.trim();
+  if(!o||!mail||!nom||!$('ppw').value)throw new Error('Remplissez toutes les cases.');
+  say('Vérification du compte parent…');
+  const r=await fetch(url+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:key,'Content-Type':'application/json'},body:JSON.stringify({email:mail,password:$('ppw').value})});
+  const a=await r.json();
+  if(!r.ok)throw new Error('Compte parent refusé : '+(a.msg||a.message||r.status));
+  let u=await api('users?select=id,role,school_id&auth_id=eq.'+a.user.id);
+  if(!u.length)u=await api('users',{method:'POST',body:JSON.stringify({school_id:o.dataset.s,role:'parent',full_name:nom,auth_id:a.user.id})});
+  const p=u[0];
+  if(p.role!=='parent'||p.school_id!==o.dataset.s)throw new Error('Ce compte n’est pas un parent de ce collège.');
+  const deja=await api('parent_students?select=student_id&parent_id=eq.'+p.id+'&student_id=eq.'+o.value);
+  if(!deja.length)await api('parent_students',{method:'POST',body:JSON.stringify({school_id:p.school_id,parent_id:p.id,student_id:o.value})});
+  $('ppw').value='';
+  say('✅ Parent lié à '+o.textContent);
+  window.scrollTo(0,0);
+});
+</script>
+</body>
+</html>
