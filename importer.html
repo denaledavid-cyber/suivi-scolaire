@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="fr" translate="no"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="google" content="notranslate">
+<title>Importer Excel</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:30rem;margin:auto;padding:1rem}
+label{display:block;margin:1rem 0 .3rem}
+input,select,button{box-sizing:border-box;width:100%;padding:.8rem;font-size:1rem}
+button{margin-top:1rem;font-weight:bold}
+#msg{margin:1rem 0;font-weight:bold;white-space:pre-line}
+</style></head><body>
+<a href="index.html">Retour au menu</a>
+<h2>Importer un fichier Excel</h2>
+<div id="z">
+<label>Que voulez-vous importer ?</label><select id="type"><option value="notes">Élèves et notes d’une classe</option><option value="profs">Classes des professeurs</option><option value="classes">Liste des classes</option></select>
+<div id="bs"><label>École</label><select id="school"></select></div>
+<div id="bn"><label>Classe et matière</label><select id="cm"></select><label>Semestre</label><select id="period"></select></div>
+<p id="aide"></p>
+<input id="file" type="file" accept=".xlsx,.xls,.csv">
+<button id="go" hidden>Enregistrer</button>
+</div>
+<div id="msg" role="status"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const U="https://rgltcgpexifbbinktnyt.supabase.co",K="sb_publishable_obB2hCS7OJ_gCnsjappdNQ_LPyCfuDW";
+const $=id=>document.getElementById(id),T=sessionStorage.getItem('token'),R=sessionStorage.getItem('role');
+const say=t=>$('msg').textContent=t,clean=v=>String(v??'').trim().replace(/\s+/g,' '),low=v=>clean(v).toLowerCase();
+let me,classes=[],subjects=[],pairs=[],action=null;
+
+async function api(path,body,prefer){
+  const r=await fetch(U+'/rest/v1/'+path,{method:body?'POST':'GET',headers:{apikey:K,Authorization:'Bearer '+T,'Content-Type':'application/json',...(prefer&&{Prefer:prefer})},body:body&&JSON.stringify(body)});
+  const t=await r.text();
+  if(!r.ok)throw new Error(r.status==401?'Session expirée : reconnectez-vous.':'Refusé par la base : '+t);
+  return t?JSON.parse(t):[];
+}
+const opts=(el,list)=>el.replaceChildren(...list.map(([v,t])=>new Option(t,v)));
+
+async function loadSchool(){
+  const s='school_id=eq.'+$('school').value;
+  const [c,m,p,a]=await Promise.all([api('classes?select=id,name&order=name&'+s),api('subjects?select=id,name&order=name&'+s),api('periods?select=id,label,is_current&'+s),
+    R=='teacher'?api('teacher_assignments?select=class_id,subject_id&teacher_id=eq.'+me.id):[]]);
+  classes=c;subjects=m;
+  pairs=c.flatMap(x=>m.filter(y=>R!='teacher'||a.some(z=>z.class_id==x.id&&z.subject_id==y.id)).map(y=>({c:x,m:y})));
+  opts($('cm'),pairs.map((x,i)=>[i,x.c.name+' : '+x.m.name]));
+  opts($('period'),p.sort((x,y)=>y.is_current-x.is_current).map(x=>[x.id,x.label]));
+  reset();
+}
+function reset(){
+  action=null;$('go').hidden=true;$('file').value='';say('');
+  const t=$('type').value;$('bn').hidden=t!='notes';
+  $('aide').textContent={notes:'Colonnes : Matricule, Nom, Prénom(s), Int. 1 à Int. 4, Dev. 1, Dev. 2',profs:'Colonnes : Professeur (e-mail ou nom du compte), Classe, Matière',classes:'Colonnes : Classe (ex. 6e M1), Niveau (ex. 6ème)'}[t];
+}
+function table(rows,key){
+  const h=rows.findIndex(r=>r.some(c=>low(c)==key));
+  if(h<0)throw new Error('Colonne « '+key+' » introuvable.');
+  const head=rows[h].map(low);
+  return rows.slice(h+1).map(r=>Object.fromEntries(head.map((k,i)=>[k,r[i]])));
+}
+
+function prepNotes(rows){
+  const {c,m}=pairs[$('cm').value]||{},sid=$('school').value,per=$('period').value;
+  if(!c||!per)throw new Error('Choisissez la classe et le semestre.');
+  const cols=['int. 1','int. 2','int. 3','int. 4','dev. 1','dev. 2'],list=[],err=[],warn=[],seen=new Set();
+  for(const r of table(rows,'matricule')){
+    const mat=clean(r.matricule),name=clean((r.nom??'')+' '+(r['prénom(s)']??''));
+    if(!/^\d+$/.test(mat)){if(clean(r.nom)&&clean(r['prénom(s)']))warn.push('Ignoré (matricule absent ou faux) : '+name);continue}
+    if(seen.has(mat))err.push('Matricule en double : '+mat);seen.add(mat);
+    if(mat.length!=13)warn.push('Matricule à vérifier : '+mat+' '+name);
+    const notes=[];
+    for(const k of cols){const v=clean(r[k]).replace(',','.');if(!v)continue;const n=Number(v);
+      if(!(n>=0&&n<=20))err.push('Note invalide ('+v+') : '+name);else notes.push([k,n])}
+    list.push({mat,name,notes});
+  }
+  if(err.length)throw new Error(err.join('\n'));
+  if(!list.length)throw new Error('Aucun élève trouvé.');
+  const title=low(rows[0]?.join(' '));
+  if(!title.includes(low(c.name)))warn.unshift('ATTENTION : le titre du fichier ne mentionne pas la classe '+c.name+'.');
+  const total=list.reduce((n,e)=>n+e.notes.length,0);
+  return {text:`${c.name}, ${m.name}\n${list.length} élèves, ${total} notes\n`+warn.join('\n'),run:async()=>{
+    const q='students?select=id,matricule&class_id=eq.'+c.id;
+    let st=await api(q);
+    const miss=list.filter(e=>!st.some(s=>s.matricule==e.mat));
+    if(miss.length){
+      if(R=='teacher')throw new Error(miss.length+' élève(s) absent(s) de la classe. Demandez au directeur de les importer.');
+      await api('students',miss.map(e=>({school_id:sid,class_id:c.id,matricule:e.mat,full_name:e.name})));
+      st=await api(q);
+    }
+    const used=cols.filter(k=>list.some(e=>e.notes.some(n=>n[0]==k)));
+    const label=k=>k[0].toUpperCase()+k.slice(1);
+    if(used.length)await api('evaluations?on_conflict=class_id,subject_id,period_id,label',used.map(k=>({school_id:sid,class_id:c.id,subject_id:m.id,period_id:per,kind:k[0]=='d'?'devoir':'EPE',label:label(k)})),'resolution=ignore-duplicates');
+    const ev=await api(`evaluations?select=id,label&class_id=eq.${c.id}&subject_id=eq.${m.id}&period_id=eq.${per}`);
+    const g=list.flatMap(e=>e.notes.map(([k,score])=>({school_id:sid,evaluation_id:ev.find(x=>x.label==label(k)).id,student_id:st.find(s=>s.matricule==e.mat).id,score})));
+    if(g.length)await api('grades?on_conflict=evaluation_id,student_id',g,'resolution=merge-duplicates');
+    return `${miss.length} élèves ajoutés, ${g.length} notes enregistrées.`;
+  }};
+}
+
+async function prepProfs(rows){
+  const sid=$('school').value,users=await api('users?select=id,email,full_name&role=eq.teacher&school_id=eq.'+sid),out=[],err=[];
+  for(const r of table(rows,'professeur')){
+    const p=low(r.professeur);if(!p)continue;
+    const u=users.filter(x=>low(x.email)==p||low(x.full_name)==p),c=classes.find(x=>low(x.name)==low(r.classe)),m=subjects.find(x=>low(x.name)==low(r['matière']));
+    if(u.length!=1||!c||!m)err.push('Ligne non reconnue : '+[r.professeur,r.classe,r['matière']].join(', '));
+    else out.push({school_id:sid,teacher_id:u[0].id,class_id:c.id,subject_id:m.id});
+  }
+  if(err.length)throw new Error(err.join('\n'));
+  return {text:out.length+' attribution(s) prête(s).',run:async()=>{
+    const old=await api('teacher_assignments?select=teacher_id,class_id,subject_id&school_id=eq.'+sid);
+    const k=a=>a.teacher_id+a.class_id+a.subject_id,have=new Set(old.map(k));
+    const add=[...new Map(out.filter(a=>!have.has(k(a))).map(a=>[k(a),a])).values()];
+    if(add.length)await api('teacher_assignments',add);
+    return add.length+' attribution(s) ajoutée(s).';
+  }};
+}
+
+function prepClasses(rows){
+  const sid=$('school').value,have=new Set(classes.map(c=>low(c.name))),add=[];
+  for(const r of table(rows,'classe')){
+    const name=clean(r.classe),level=clean(r.niveau);
+    if(!name||have.has(low(name)))continue;
+    if(!level)throw new Error('Niveau manquant pour '+name);
+    have.add(low(name));add.push({school_id:sid,name,level});
+  }
+  return {text:add.length+' nouvelle(s) classe(s) :\n'+add.map(a=>a.name).join(', '),run:async()=>{
+    if(add.length)await api('classes',add);await loadSchool();return add.length+' classe(s) ajoutée(s).';
+  }};
+}
+
+$('file').onchange=async()=>{
+  const f=$('file').files[0];if(!f)return;
+  action=null;$('go').hidden=true;say('Lecture…');
+  try{
+    const wb=XLSX.read(await f.arrayBuffer()),rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,defval:''});
+    action=await {notes:prepNotes,profs:prepProfs,classes:prepClasses}[$('type').value](rows);
+    say('Aperçu (rien n’est encore enregistré) :\n'+action.text);$('go').hidden=false;
+  }catch(e){say('❌ '+e.message)}
+};
+$('go').onclick=async()=>{
+  $('go').disabled=true;say('Enregistrement…');
+  try{const t=await action.run();$('go').hidden=true;$('file').value='';say('✅ '+t)}
+  catch(e){say('❌ '+e.message)}
+  $('go').disabled=false;
+};
+for(const id of ['type','cm','period'])$(id).onchange=reset;
+$('school').onchange=()=>loadSchool().catch(e=>say('❌ '+e.message));
+
+(async()=>{
+  if(!T||!['platform_admin','admin','teacher'].includes(R)){$('z').hidden=true;say('Connectez-vous d’abord depuis le menu, dans ce même onglet.');return}
+  try{
+    const id=JSON.parse(atob(T.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).sub;
+    me=(await api('users?select=id,school_id&auth_id=eq.'+id))[0];
+    const s=await api('schools?select=id,name'+(me.school_id?'&id=eq.'+me.school_id:''));
+    opts($('school'),s.map(x=>[x.id,x.name]));
+    $('bs').hidden=s.length<2;
+    if(R=='teacher')for(const o of [...$('type').options])if(o.value!='notes')o.remove();
+    await loadSchool();
+  }catch(e){say('❌ '+e.message)}
+})();
+</script></body></html>
