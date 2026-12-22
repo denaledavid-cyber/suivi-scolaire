@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="fr" translate="no"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="google" content="notranslate">
+<title>Suivi scolaire</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:30rem;margin:auto;padding:1rem}
+label{display:block;margin:1rem 0 .3rem}
+input,select,textarea,button{box-sizing:border-box;width:100%;padding:.8rem;font-size:1rem}
+button{margin-top:1rem;font-weight:bold}
+li{margin:.6rem 0}
+li button{width:auto;margin:0 0 0 .5rem;padding:.3rem .6rem;font-weight:normal}
+#msg{margin:1rem 0;font-weight:bold}
+nav a{display:block;padding:1rem;margin:.6rem 0;border:1px solid #8888;border-radius:10px;text-decoration:none;font-weight:bold}
+</style>
+</head><body>
+<h2>Suivi scolaire</h2>
+<div id="msg" role="status"></div>
+<form id="f"><label for="email">E-mail</label><input id="email" type="email" required>
+<label for="pw">Mot de passe</label><input id="pw" type="password" required><button>Se connecter</button></form>
+<div id="menu" hidden><p id="qui"></p><nav id="nav"></nav><button id="out" type="button">Se déconnecter</button></div>
+<script>
+const U="https://rgltcgpexifbbinktnyt.supabase.co",K="sb_publishable_obB2hCS7OJ_gCnsjappdNQ_LPyCfuDW";
+const $=id=>document.getElementById(id);
+const ecrans={eleves:'Élèves',parents:'Comptes et rôles',notes:'Saisir les notes',suivi:'Absences et suivi',exercices:'Exercices donnés',enfant:'Suivi de l’élève'};
+const droits={platform_admin:Object.keys(ecrans),admin:Object.keys(ecrans),teacher:['notes','suivi','exercices'],parent:['enfant']};
+function menu(){
+  const role=sessionStorage.getItem('role');
+  if(!sessionStorage.getItem('token')||!droits[role])return;
+  $('f').hidden=true;$('menu').hidden=false;
+  $('qui').textContent=sessionStorage.getItem('nom');
+  $('nav').replaceChildren(...droits[role].map(k=>{const a=document.createElement('a');a.href=k+'.html';a.textContent=ecrans[k];return a}));
+}
+$('f').onsubmit=async e=>{
+  e.preventDefault();$('msg').textContent='Connexion…';
+  try{
+    let r=await fetch(U+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:K,'Content-Type':'application/json'},body:JSON.stringify({email:$('email').value.trim(),password:$('pw').value})});
+    const s=await r.json();
+    if(!r.ok)throw new Error('E-mail ou mot de passe incorrect.');
+    r=await fetch(U+'/rest/v1/users?select=full_name,role&auth_id=eq.'+s.user.id,{headers:{apikey:K,Authorization:'Bearer '+s.access_token}});
+    const u=await r.json();
+    if(!r.ok||!u.length)throw new Error('Ce compte n’est pas encore activé.');
+    sessionStorage.setItem('token',s.access_token);sessionStorage.setItem('role',u[0].role);sessionStorage.setItem('nom',u[0].full_name);
+    $('pw').value='';$('msg').textContent='';menu();
+  }catch(err){$('msg').textContent='❌ '+err.message}
+};
+$('out').onclick=()=>{sessionStorage.clear();location.reload()};
+menu();
+</script></body></html>

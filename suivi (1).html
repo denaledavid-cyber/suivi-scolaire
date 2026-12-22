@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="fr" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="google" content="notranslate">
+<title>Suivi de classe</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:30rem;margin:auto;padding:1rem}
+label{display:block;margin:1rem 0 .3rem}
+input,select,textarea,button{box-sizing:border-box;width:100%;padding:.8rem;font-size:1rem}
+button{margin-top:1rem;font-weight:bold}
+li{list-style:none;margin:.6rem 0}li input{width:1.4rem;height:1.4rem;margin-right:.6rem;vertical-align:middle}ol{padding:0}
+li button{width:auto;margin:0 0 0 .5rem;padding:.3rem .6rem;font-weight:normal}
+#msg{margin:1rem 0;font-weight:bold}
+</style>
+</head>
+<body>
+<h2>Absences et suivi</h2>
+<div id="msg" role="status"></div>
+<p><a href="index.html">← Menu</a></p>
+<div id="app" hidden>
+<label for="school">Collège</label>
+<select id="school"></select>
+<label for="classe">Classe</label>
+<select id="classe"></select>
+<label for="type">Ce que je note</label>
+<select id="type"><option value="absence">Absent</option><option value="retard">En retard</option><option value="exercice">Exercice non fait</option><option value="lecon">Leçon non sue</option><option value="cahier">Cahier pas à jour</option></select>
+<label for="mat">Matière (exercice, leçon, cahier)</label>
+<select id="mat"></select>
+<label for="jour">Date</label>
+<input id="jour" type="date">
+<p>Cochez les élèves concernés.</p>
+<ol id="liste"></ol>
+<button id="save" type="button">Enregistrer</button>
+<div id="msg2" role="status"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let url,key,token,classes=[],mes=null;
+const say=t=>$('msg').textContent=t;
+url='https://rgltcgpexifbbinktnyt.supabase.co';key='sb_publishable_obB2hCS7OJ_gCnsjappdNQ_LPyCfuDW';token=sessionStorage.getItem('token');
+if(!token)location.replace('index.html');
+
+async function api(path,opt={}){
+  const r=await fetch(url+'/rest/v1/'+path,{...opt,headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation'}});
+  const d=await r.json().catch(()=>null);
+  if(r.status===401)throw new Error('Session expirée : rechargez la page et reconnectez-vous.');
+  if(!r.ok)throw new Error(d&&d.message||r.status);
+  return d;
+}
+const run=f=>async e=>{if(e)e.preventDefault();try{await f()}catch(err){say('❌ '+err.message)}};
+
+run(async()=>{
+  const schools=await api('schools?select=id,name&order=name');
+  classes=await api('classes?select=id,school_id,name&order=name');
+  if(sessionStorage.getItem('role')==='teacher'){
+    mes=await api('teacher_assignments?select=class_id,subject_id');
+    classes=classes.filter(c=>mes.some(m=>m.class_id===c.id));
+  }
+  $('school').replaceChildren(...schools.map(x=>new Option(x.name,x.id)));
+  $('app').hidden=false;
+  say('');
+  await choisirCollege();
+})();
+
+let lignes=[],ctx=null,tour=0;
+const opts=(id,l)=>$(id).replaceChildren(...l.map(x=>new Option(x.name,x.id)));
+const info=t=>{say(t);$('msg2').textContent=t};
+const h=new Date();
+$('jour').value=[h.getFullYear(),h.getMonth()+1,h.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
+
+async function choisirCollege(){
+  opts('classe',classes.filter(c=>c.school_id===$('school').value));
+  await choisirClasse();
+}
+async function choisirClasse(){
+  const d=await api('class_subjects?select=subjects(id,name)&class_id=eq.'+$('classe').value);
+  opts('mat',d.map(x=>x.subjects).filter(m=>!mes||mes.some(a=>a.subject_id===m.id&&a.class_id===$('classe').value)).sort((a,b)=>a.name.localeCompare(b.name)));
+  await lister();
+}
+async function lister(){
+  const n=++tour;ctx=null;lignes=[];
+  $('liste').replaceChildren();
+  const k=$('type').value,pres=k==='absence'||k==='retard';
+  $('mat').disabled=pres;
+  if(!$('jour').value)return;
+  const c={table:pres?'attendance':'follow_ups',k,pres,school:$('school').value,mat:$('mat').value,jour:$('jour').value};
+  const el=await api('students?select=id,full_name&active=is.true&order=full_name&class_id=eq.'+$('classe').value);
+  let q=c.table+'?select=student_id&kind=eq.'+k+'&occurred_on=eq.'+c.jour+'&school_id=eq.'+c.school;
+  if(!pres)q+='&is_ok=is.false&subject_id=eq.'+c.mat;
+  const deja=await api(q);
+  if(n!==tour)return;
+  c.q=q.replace('?select=student_id&','?');
+  ctx=c;
+  lignes=el.map(x=>{
+    const li=document.createElement('li'),l=document.createElement('label'),i=document.createElement('input');
+    i.type='checkbox';
+    i.checked=deja.some(y=>y.student_id===x.id);
+    l.append(i,x.full_name);li.append(l);$('liste').append(li);
+    return {id:x.id,i,avant:i.checked};
+  });
+}
+$('save').onclick=async()=>{
+  $('save').disabled=true;
+  try{
+    if(!ctx)throw new Error('La liste n’est pas chargée.');
+    const c=ctx,l=lignes;
+    const plus=l.filter(x=>x.i.checked&&!x.avant).map(x=>({school_id:c.school,student_id:x.id,kind:c.k,occurred_on:c.jour,...(c.pres?{}:{subject_id:c.mat,is_ok:false})}));
+    const moins=l.filter(x=>!x.i.checked&&x.avant).map(x=>x.id);
+    if(plus.length)await api(c.table,{method:'POST',body:JSON.stringify(plus)});
+    if(moins.length)await api(c.q+'&student_id=in.('+moins.join(',')+')',{method:'DELETE'});
+    l.forEach(x=>x.avant=x.i.checked);
+    info('✅ Enregistré.');
+  }catch(e){info('❌ '+e.message)}
+  finally{$('save').disabled=false}
+};
+$('school').onchange=run(async()=>{info('');await choisirCollege()});
+$('classe').onchange=run(async()=>{info('');await choisirClasse()});
+$('type').onchange=$('mat').onchange=$('jour').onchange=run(async()=>{info('');await lister()});
+</script>
+</body>
+</html>

@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="fr" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="google" content="notranslate">
+<title>Exercices donnés</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:30rem;margin:auto;padding:1rem}
+label{display:block;margin:1rem 0 .3rem}
+input,select,textarea,button{box-sizing:border-box;width:100%;padding:.8rem;font-size:1rem}
+button{margin-top:1rem;font-weight:bold}
+li{list-style:none;margin:.6rem 0}li input{width:1.4rem;height:1.4rem;margin-right:.6rem;vertical-align:middle}ol{padding:0}
+li button{width:auto;margin:0 0 0 .5rem;padding:.3rem .6rem;font-weight:normal}
+#msg{margin:1rem 0;font-weight:bold}
+</style>
+</head>
+<body>
+<h2>Exercices donnés</h2>
+<div id="msg" role="status"></div>
+<p><a href="index.html">← Menu</a></p>
+<div id="app" hidden>
+<label for="school">Collège</label>
+<select id="school"></select>
+<label for="classe">Classe</label>
+<select id="classe"></select>
+<label for="mat">Matière</label>
+<select id="mat"></select>
+<label for="jour">Donnés le</label>
+<input id="jour" type="date">
+<label for="desc">Exercices</label>
+<textarea id="desc" rows="4" placeholder="Ex. : exercices 3 et 4, page 27"></textarea>
+<label for="pdf">PDF du téléphone (facultatif, 5 Mo max.)</label>
+<input id="pdf" type="file" accept="application/pdf">
+<label for="lien">Ou lien du PDF (facultatif)</label>
+<input id="lien" type="url" placeholder="https://…">
+<button id="save" type="button">Publier</button>
+<div id="msg2" role="status"></div>
+<h3>Déjà publiés</h3>
+<div id="liste"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let url,key,token,classes=[],mes=null;
+const say=t=>$('msg').textContent=t;
+url='https://rgltcgpexifbbinktnyt.supabase.co';key='sb_publishable_obB2hCS7OJ_gCnsjappdNQ_LPyCfuDW';token=sessionStorage.getItem('token');
+if(!token)location.replace('index.html');
+
+async function api(path,opt={}){
+  const r=await fetch(url+'/rest/v1/'+path,{...opt,headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation'}});
+  const d=await r.json().catch(()=>null);
+  if(r.status===401)throw new Error('Session expirée : rechargez la page et reconnectez-vous.');
+  if(!r.ok)throw new Error(d&&d.message||r.status);
+  return d;
+}
+const run=f=>async e=>{if(e)e.preventDefault();try{await f()}catch(err){say('❌ '+err.message)}};
+
+run(async()=>{
+  const schools=await api('schools?select=id,name&order=name');
+  classes=await api('classes?select=id,school_id,name&order=name');
+  if(sessionStorage.getItem('role')==='teacher'){
+    mes=await api('teacher_assignments?select=class_id,subject_id');
+    classes=classes.filter(c=>mes.some(m=>m.class_id===c.id));
+  }
+  $('school').replaceChildren(...schools.map(x=>new Option(x.name,x.id)));
+  $('app').hidden=false;
+  say('');
+  await choisirCollege();
+})();
+
+let lignes=[],ctx=null,tour=0;
+const opts=(id,l)=>$(id).replaceChildren(...l.map(x=>new Option(x.name,x.id)));
+const info=t=>{say(t);$('msg2').textContent=t};
+const h=new Date();
+$('jour').value=[h.getFullYear(),h.getMonth()+1,h.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
+
+async function choisirCollege(){
+  opts('classe',classes.filter(c=>c.school_id===$('school').value));
+  await choisirClasse();
+}
+async function choisirClasse(){
+  const d=await api('class_subjects?select=subjects(id,name)&class_id=eq.'+$('classe').value);
+  opts('mat',d.map(x=>x.subjects).filter(m=>!mes||mes.some(a=>a.subject_id===m.id&&a.class_id===$('classe').value)).sort((a,b)=>a.name.localeCompare(b.name)));
+  await lister();
+}
+async function lister(){
+  const n=++tour;
+  $('liste').replaceChildren();
+  const d=await api('homework?select=id,given_on,description,file_url&order=given_on.desc&limit=20&class_id=eq.'+$('classe').value+'&subject_id=eq.'+$('mat').value);
+  if(n!==tour)return;
+  $('liste').replaceChildren(...d.map(x=>{
+    const p=document.createElement('p'),b=document.createElement('button');
+    p.textContent=x.given_on.split('-').reverse().join('/')+' : '+x.description+(x.file_url?' (avec lien)':'');
+    b.textContent='Supprimer';
+    let sur=false;
+    b.onclick=run(async()=>{
+      if(!sur){sur=true;b.textContent='Confirmer ?';return}
+      await api('homework?id=eq.'+x.id,{method:'DELETE'});
+      await lister();
+    });
+    p.append(' ',b);
+    return p;
+  }));
+}
+$('save').onclick=async()=>{
+  $('save').disabled=true;
+  try{
+    const t=$('desc').value.trim(),f=$('pdf').files[0];
+    let l=$('lien').value.trim();
+    const c={school_id:$('school').value,class_id:$('classe').value,subject_id:$('mat').value,given_on:$('jour').value};
+    if(!t||!$('jour').value||!$('mat').value)throw new Error('Écrivez les exercices et la date.');
+    if(l&&!l.startsWith('https://'))throw new Error('Le lien doit commencer par https://');
+    if(f){
+      if(!f.name.toLowerCase().endsWith('.pdf'))throw new Error('Choisissez un fichier PDF.');
+      if(f.size>5242880)throw new Error('PDF trop lourd (5 Mo maximum).');
+      info('Envoi du PDF…');
+      const nom=c.school_id+'/'+Date.now()+'-'+Math.random().toString(36).slice(2,10)+'.pdf';
+      const r=await fetch(url+'/storage/v1/object/exercices/'+nom,{method:'POST',headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/pdf'},body:f});
+      if(!r.ok)throw new Error('Envoi du PDF refusé : '+((await r.json().catch(()=>({}))).message||r.status));
+      l=url+'/storage/v1/object/public/exercices/'+nom;
+    }
+    await api('homework',{method:'POST',body:JSON.stringify({...c,description:t,file_url:l||null})});
+    $('desc').value=$('lien').value=$('pdf').value='';
+    info('✅ Publié.');
+    await lister();
+  }catch(e){info('❌ '+e.message)}
+  finally{$('save').disabled=false}
+};
+$('school').onchange=run(async()=>{info('');await choisirCollege()});
+$('classe').onchange=run(async()=>{info('');await choisirClasse()});
+$('mat').onchange=run(async()=>{info('');await lister()});
+</script>
+</body>
+</html>

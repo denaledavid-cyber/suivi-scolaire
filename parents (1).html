@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="fr" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="google" content="notranslate">
+<title>Comptes et rôles</title>
+<style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:30rem;margin:auto;padding:1rem}
+label{display:block;margin:1rem 0 .3rem}
+input,select,textarea,button{box-sizing:border-box;width:100%;padding:.8rem;font-size:1rem}
+button{margin-top:1rem;font-weight:bold}
+li{margin:.6rem 0}
+li button{width:auto;margin:0 0 0 .5rem;padding:.3rem .6rem;font-weight:normal}
+#msg{margin:1rem 0;font-weight:bold}
+</style>
+</head>
+<body>
+<h2>Comptes et rôles</h2>
+<div id="msg" role="status"></div>
+<p><a href="index.html">← Menu</a></p>
+<div id="app" hidden>
+<label for="role">Rôle</label>
+<select id="role"><option value="parent">Parent</option><option value="teacher">Enseignant</option><option value="admin">Directeur</option></select>
+<label for="school">Collège</label>
+<select id="school"></select>
+<div id="bp"><label for="eleve">Enfant</label><select id="eleve"></select></div>
+<div id="bt" hidden><label for="classe">Classe</label><select id="classe"></select><label for="mat">Matière</label><select id="mat"></select></div>
+<label for="nom">Nom complet</label>
+<input id="nom">
+<label for="pmail">E-mail du compte</label>
+<input id="pmail" type="email">
+<label for="ppw">Mot de passe de ce compte</label>
+<input id="ppw" type="password">
+<button id="lier" type="button">Valider</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let url,key,token,classes=[];
+const say=t=>$('msg').textContent=t;
+url='https://rgltcgpexifbbinktnyt.supabase.co';key='sb_publishable_obB2hCS7OJ_gCnsjappdNQ_LPyCfuDW';token=sessionStorage.getItem('token');
+if(!token)location.replace('index.html');
+
+async function api(path,opt={}){
+  const r=await fetch(url+'/rest/v1/'+path,{...opt,headers:{apikey:key,Authorization:'Bearer '+token,'Content-Type':'application/json',Prefer:'return=representation'}});
+  const d=await r.json().catch(()=>null);
+  if(r.status===401)throw new Error('Session expirée : rechargez la page et reconnectez-vous.');
+  if(!r.ok)throw new Error(d&&d.message||r.status);
+  return d;
+}
+const run=f=>async e=>{if(e)e.preventDefault();try{await f()}catch(err){say('❌ '+err.message)}};
+
+let eleves=[];
+const opts=(id,l)=>$(id).replaceChildren(...l.map(x=>new Option(x.name,x.id)));
+async function matieres(){
+  const d=await api('class_subjects?select=subjects(id,name)&class_id=eq.'+$('classe').value);
+  opts('mat',d.map(x=>x.subjects));
+}
+async function college(){
+  const id=$('school').value;
+  opts('classe',classes.filter(c=>c.school_id===id));
+  opts('eleve',eleves.filter(x=>x.school_id===id).map(x=>({id:x.id,name:x.full_name+' ('+x.classes.name+')'})));
+  await matieres();
+}
+run(async()=>{
+  opts('school',await api('schools?select=id,name&order=name'));
+  classes=await api('classes?select=id,school_id,name&order=name');
+  eleves=await api('students?select=id,full_name,school_id,classes(name)&active=is.true&order=full_name');
+  await college();
+})();
+$('school').onchange=run(college);
+$('classe').onchange=run(matieres);
+$('role').onchange=()=>{$('bp').hidden=$('role').value!=='parent';$('bt').hidden=$('role').value!=='teacher'};
+$('lier').onclick=run(async()=>{
+  const role=$('role').value,sc=$('school').value,mail=$('pmail').value.trim(),nom=$('nom').value.trim();
+  if(!sc||!mail||!nom||!$('ppw').value)throw new Error('Remplissez toutes les cases.');
+  if(role==='parent'&&!$('eleve').value)throw new Error('Choisissez un enfant.');
+  if(role==='teacher'&&(!$('classe').value||!$('mat').value))throw new Error('Choisissez la classe et la matière.');
+  say('Vérification du compte…');
+  const r=await fetch(url+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey:key,'Content-Type':'application/json'},body:JSON.stringify({email:mail,password:$('ppw').value})});
+  const a=await r.json();
+  if(!r.ok)throw new Error('Compte refusé : créez-le d’abord dans Supabase, Users.');
+  let u=await api('users?select=id,role,school_id&auth_id=eq.'+a.user.id);
+  if(!u.length)u=await api('users',{method:'POST',body:JSON.stringify({school_id:sc,role,full_name:nom,auth_id:a.user.id})});
+  const p=u[0];
+  if(p.role!==role||p.school_id!==sc)throw new Error('Ce compte a déjà un autre rôle ou un autre collège.');
+  if(role==='parent'){
+    const d=await api('parent_students?select=student_id&parent_id=eq.'+p.id+'&student_id=eq.'+$('eleve').value);
+    if(!d.length)await api('parent_students',{method:'POST',body:JSON.stringify({school_id:sc,parent_id:p.id,student_id:$('eleve').value})});
+  }
+  if(role==='teacher'){
+    const d=await api('teacher_assignments?select=class_id&teacher_id=eq.'+p.id+'&class_id=eq.'+$('classe').value+'&subject_id=eq.'+$('mat').value);
+    if(!d.length)await api('teacher_assignments',{method:'POST',body:JSON.stringify({school_id:sc,teacher_id:p.id,class_id:$('classe').value,subject_id:$('mat').value})});
+  }
+  $('ppw').value='';
+  say('✅ Compte activé : '+nom);
+  window.scrollTo(0,0);
+});
+</script>
+</body>
+</html>
