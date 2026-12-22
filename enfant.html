@@ -14,6 +14,11 @@ button{margin-top:1rem;font-weight:bold}
 table{width:100%;border-collapse:collapse}td{padding:.6rem .2rem;border-bottom:1px solid #8886;vertical-align:top}td+td{text-align:right}small{display:block;opacity:.7}
 li button{width:auto;margin:0 0 0 .5rem;padding:.3rem .6rem;font-weight:normal}
 #msg{margin:1rem 0;font-weight:bold}
+.notes div{display:flex;align-items:center;gap:.5rem;margin:.4rem 0}
+.notes span{background:#2563eb;color:#fff;border-radius:6px;padding:.15rem .5rem;font-size:.8rem}
+.notes b{border:2px solid #8888;border-radius:6px;padding:.1rem .5rem;font-size:1.1rem}
+.notes b.bien{color:#16a34a;border-color:#16a34a}
+.notes b.bas{color:#ef4444;border-color:#ef4444}
 </style>
 </head>
 <body>
@@ -70,9 +75,14 @@ async function fiche(){
     const av=moy.find(x=>x.subject_id===m.id);
     if(!av)continue;
     const tr=el('tr'),td=el('td',m.name);
-    td.append(el('small',notes.filter(g=>g.evaluations.subject_id===m.id&&g.evaluations.period_id===p[0].id)
-      .sort((a,b)=>a.evaluations.label.localeCompare(b.evaluations.label))
-      .map(g=>g.evaluations.label+' : '+fr(g.score)).join(' · ')));
+    const liste=el('div');liste.className='notes';
+    for(const g of notes.filter(g=>g.evaluations.subject_id===m.id&&g.evaluations.period_id===p[0].id)
+      .sort((a,b)=>a.evaluations.label.localeCompare(b.evaluations.label,'fr',{numeric:true}))){
+      const l=el('div'),v=el('b',fr(g.score));
+      if(g.score!==null)v.className=g.score<10?'bas':'bien';
+      l.append(el('span',g.evaluations.label),v);liste.append(l);
+    }
+    td.append(liste);
     tr.append(td,el('td',fr(av.moyenne)));
     t.append(tr);
   }
