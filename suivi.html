@@ -38,7 +38,7 @@ li button{width:auto;margin:0 0 0 .5rem;padding:.3rem .6rem;font-weight:normal}
 </div>
 <script>
 const $=id=>document.getElementById(id);
-let url,key,token,classes=[];
+let url,key,token,classes=[],mes=null;
 const say=t=>$('msg').textContent=t;
 url='https://rgltcgpexifbbinktnyt.supabase.co';key='sb_publishable_obB2hCS7OJ_gCnsjappdNQ_LPyCfuDW';token=sessionStorage.getItem('token');
 if(!token)location.replace('index.html');
@@ -52,9 +52,18 @@ async function api(path,opt={}){
 }
 const run=f=>async e=>{if(e)e.preventDefault();try{await f()}catch(err){say('❌ '+err.message)}};
 
+// Ordre des classes : 6e, 5e, 4e, 3e, 2nde, 1ère, Terminale
+const rang=n=>{n=n.trim().toLowerCase();if(/^(tle|ter)/.test(n))return 7;if(/^(1|prem)/.test(n))return 6;if(/^(2|sec)/.test(n))return 5;const d=n.match(/^[3-6]/);return d?7-d[0]:8};
+const trier=(a,b)=>rang(a.name)-rang(b.name)||a.name.localeCompare(b.name,'fr',{numeric:true});
+
 run(async()=>{
   const schools=await api('schools?select=id,name&order=name');
   classes=await api('classes?select=id,school_id,name&order=name');
+  if(sessionStorage.getItem('role')==='teacher'){
+    mes=await api('teacher_assignments?select=class_id,subject_id');
+    classes=classes.filter(c=>mes.some(m=>m.class_id===c.id));
+  }
+  classes.sort(trier);
   $('school').replaceChildren(...schools.map(x=>new Option(x.name,x.id)));
   $('app').hidden=false;
   say('');
@@ -73,7 +82,7 @@ async function choisirCollege(){
 }
 async function choisirClasse(){
   const d=await api('class_subjects?select=subjects(id,name)&class_id=eq.'+$('classe').value);
-  opts('mat',d.map(x=>x.subjects).sort((a,b)=>a.name.localeCompare(b.name)));
+  opts('mat',d.map(x=>x.subjects).filter(m=>!mes||mes.some(a=>a.subject_id===m.id&&a.class_id===$('classe').value)).sort((a,b)=>a.name.localeCompare(b.name)));
   await lister();
 }
 async function lister(){
